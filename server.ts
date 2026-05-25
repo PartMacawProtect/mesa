@@ -155,8 +155,9 @@ async function sendOTPEmail(to: string, code: string, type: "register" | "reset"
       });
 
       // Absolute safety race timeout of 5 seconds to guarantee we never block the event loop
+      // .unref() ensures the timer never prevents the process from exiting naturally
       const raceTimeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("SMTP send request timed out (5s limit reached)")), 5000)
+        setTimeout(() => reject(new Error("SMTP send request timed out (5s limit reached)")), 5000).unref()
       );
 
       await Promise.race([sendMailPromise, raceTimeoutPromise]);
@@ -860,9 +861,27 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
   });
+
+  // Graceful shutdown handlers — required for Railway SIGTERM on redeploy/restart
+  const gracefulShutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    server.close(() => {
+      console.log("Server closed");
+      process.exit(0);
+    });
+
+    // Force exit after 10 seconds if open connections haven't drained
+    setTimeout(() => {
+      console.error("Forced shutdown after timeout");
+      process.exit(1);
+    }, 10000).unref();
+  };
+
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 }
 
 startServer();
